@@ -1,0 +1,967 @@
+{
+  "id": "aiSalesAssistant01",
+  "name": "AI-ассистент отдела продаж (Telegram/WhatsApp + МойСклад + amoCRM)",
+  "nodes": [
+    {
+      "id": "c58d28a6-eb49-428e-a12d-7b02b80a7c4e",
+      "name": "Webhook: входящие сообщения",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sales-bot",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "8c9a6da3-f126-4786-98a3-b4470f63ed47"
+    },
+    {
+      "id": "ff70a4b6-9f73-4574-8a23-4b2e362ebc55",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c1",
+              "name": "shop_name",
+              "value": "GadgetStore.kg",
+              "type": "string"
+            },
+            {
+              "id": "c2",
+              "name": "openai_base_url",
+              "value": "http://localhost:4010/v1",
+              "type": "string"
+            },
+            {
+              "id": "c3",
+              "name": "openai_model",
+              "value": "gpt-4o-mini",
+              "type": "string"
+            },
+            {
+              "id": "c4",
+              "name": "moysklad_base_url",
+              "value": "http://localhost:4010/api/remap/1.2",
+              "type": "string"
+            },
+            {
+              "id": "c5",
+              "name": "amocrm_base_url",
+              "value": "http://localhost:4010",
+              "type": "string"
+            },
+            {
+              "id": "c6",
+              "name": "greenapi_base_url",
+              "value": "http://localhost:4010",
+              "type": "string"
+            },
+            {
+              "id": "c7",
+              "name": "greenapi_instance",
+              "value": "1101000000",
+              "type": "string"
+            },
+            {
+              "id": "c8",
+              "name": "greenapi_token",
+              "value": "demo-token",
+              "type": "string"
+            },
+            {
+              "id": "c9",
+              "name": "manager_chat_id",
+              "value": "100500",
+              "type": "string"
+            },
+            {
+              "id": "c10",
+              "name": "knowledge_base",
+              "value": "- Магазин GadgetStore.kg (демо-данные) продаёт смартфоны, наушники и аксессуары, только новая оригинальная техника.\n- Доставка по Бишкеку: 200 сом, бесплатно при заказе от 10 000 сом, в день заказа при оформлении до 16:00.\n- Доставка в регионы Кыргызстана: 2–4 рабочих дня, 350 сом.\n- Самовывоз: Бишкек, ТЦ «Демо», 2 этаж (демо-адрес), ежедневно с 10:00 до 20:00.\n- Оплата: наличными, картой, переводом MBank, О!Деньги или Элсом. Рассрочка на 3–12 месяцев для заказов от 15 000 сом.\n- Гарантия: 12 месяцев на смартфоны и наушники, 6 месяцев на аксессуары.\n- Возврат: в течение 14 дней, если товар не был в использовании и сохранена упаковка.\n- График работы чата и менеджеров: ежедневно с 10:00 до 20:00; бот отвечает круглосуточно.",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "24989eaf-8190-4bfe-a3ec-452c984e4eb9",
+      "name": "Нормализация сообщения",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Один вход для всех каналов: Telegram (webhook Bot API), WhatsApp (Green API) и простой JSON API.\nconst body = $('Webhook: входящие сообщения').first().json.body || {};\nlet msg;\n\nif (body.update_id !== undefined) {\n  // Telegram Update\n  const m = body.message || body.edited_message || {};\n  msg = {\n    channel: 'telegram',\n    chat_id: String(m.chat?.id ?? ''),\n    user_name: [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' '),\n    text: m.text || m.caption || '',\n  };\n} else if (body.typeWebhook) {\n  // WhatsApp через Green API\n  const md = body.messageData || {};\n  msg = {\n    channel: 'whatsapp',\n    chat_id: body.senderData?.chatId || '',\n    user_name: body.senderData?.senderName || '',\n    text: body.typeWebhook === 'incomingMessageReceived'\n      ? (md.textMessageData?.textMessage || md.extendedTextMessageData?.text || '')\n      : '',\n  };\n} else {\n  // Простой API: { chat_id, name, text } — для сайта, виджета или тестов\n  msg = { channel: 'api', chat_id: String(body.chat_id ?? 'api-user'), user_name: body.name || '', text: body.text || '' };\n}\nmsg.text = String(msg.text || '').trim().slice(0, 2000);\n\n// Телефон: из текста или из WhatsApp chatId (996XXXXXXXXX@c.us)\nfunction normalizePhone(raw) {\n  let d = String(raw || '').replace(/\\D/g, '');\n  if (d.length === 10 && d.startsWith('0')) d = '996' + d.slice(1);\n  if (d.length === 9) d = '996' + d;\n  return d.length >= 11 && d.length <= 12 ? '+' + d : null;\n}\nconst found = msg.text.match(/\\+?\\d[\\d\\s\\-()]{7,16}\\d/);\nlet phone = found ? normalizePhone(found[0]) : null;\nif (!phone && msg.channel === 'whatsapp') phone = normalizePhone(msg.chat_id.split('@')[0]);\n\n// Память диалога (последние сообщения, товар и телефон) — в static data воркфлоу\nconst store = $getWorkflowStaticData('global');\nconst key = msg.channel + ':' + msg.chat_id;\nconst chat = (store.chats || {})[key] || { history: [], last_product: null, phone: null };\n\nreturn [{\n  json: {\n    ...msg,\n    key,\n    phone: phone || chat.phone || null,\n    history: (chat.history || []).slice(-6),\n    last_product: chat.last_product || null,\n    has_text: msg.text.length > 0,\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "d319f09b-81a0-4c2b-9484-ac69ce4e1c41",
+      "name": "Есть текст?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c11",
+              "leftValue": "={{ $json.has_text }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "64edff14-6962-49bd-9937-d2e84af474d4",
+      "name": "Ответ: пропущено",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        520
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, ignored: true, reason: \"no text\" } }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "d168da61-e659-45c2-b17f-be265ec79ab4",
+      "name": "Запрос: классификация",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const cfg = $('Config').first().json;\nconst m = $json;\nconst system = [\n  'Ты — модуль классификации сообщений клиентов магазина электроники ' + cfg.shop_name + '.',\n  'Определи намерение по последнему сообщению клиента с учётом истории диалога.',\n  'intent:',\n  '- \"product\" — спрашивает о наличии, цене или характеристиках товара;',\n  '- \"order\" — хочет купить, оформить заказ или присылает телефон для заказа;',\n  '- \"faq\" — доставка, оплата, гарантия, возврат, график работы, адрес;',\n  '- \"human\" — просит менеджера/оператора или жалуется;',\n  '- \"other\" — приветствие и всё остальное.',\n  'product_query — короткое название товара для поиска на складе (например \"iPhone 15\"), иначе null.',\n  'Если клиент продолжает разговор о товаре из истории — верни этот товар.',\n  'quantity — количество, по умолчанию 1. Клиент может писать по-русски или по-кыргызски.',\n].join('\\n');\n\nreturn [{\n  json: {\n    ...m,\n    llm_request: {\n      model: cfg.openai_model,\n      temperature: 0,\n      messages: [{ role: 'system', content: system }, ...m.history, { role: 'user', content: m.text }],\n      response_format: {\n        type: 'json_schema',\n        json_schema: {\n          name: 'classify_message',\n          strict: true,\n          schema: {\n            type: 'object',\n            additionalProperties: false,\n            required: ['intent', 'product_query', 'quantity'],\n            properties: {\n              intent: { type: 'string', enum: ['product', 'order', 'faq', 'human', 'other'] },\n              product_query: { type: ['string', 'null'] },\n              quantity: { type: 'integer' },\n            },\n          },\n        },\n      },\n    },\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "205938fe-e222-460f-9e85-673999f26e78",
+      "name": "LLM: классификация",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.openai_base_url }}/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.llm_request) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "cred-openai",
+          "name": "OpenAI API (Bearer)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "93df139d-1de7-41c9-b77c-e885e4709a3f",
+      "name": "Разбор намерения",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const m = $('Запрос: классификация').first().json;\nconst res = $json;\nlet parsed = null;\nlet llm_error = null;\ntry {\n  parsed = JSON.parse(res.choices[0].message.content);\n} catch (e) {\n  llm_error = 'classify: ' + (res.error?.message || 'invalid LLM response');\n}\nconst allowed = ['product', 'order', 'faq', 'human', 'other'];\nconst intent = allowed.includes(parsed?.intent) ? parsed.intent : 'other';\nlet product_query = parsed?.product_query || null;\nif (!product_query && (intent === 'order' || intent === 'product')) product_query = m.last_product;\n\nconst { llm_request, ...rest } = m;\nreturn [{\n  json: {\n    ...rest,\n    intent,\n    product_query,\n    quantity: Math.max(1, Number(parsed?.quantity) || 1),\n    llm_error,\n    needs_stock: !!product_query && (intent === 'product' || intent === 'order'),\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "c0b10451-6bcd-477b-b688-7262f5b6c94f",
+      "name": "Нужен склад?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c12",
+              "leftValue": "={{ $json.needs_stock }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9708b9ef-dc4b-48d7-88ad-7a4932f86c21",
+      "name": "МойСклад: поиск товара",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        100
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config').first().json.moysklad_base_url }}/entity/assortment",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "search",
+              "value": "={{ $json.product_query }}"
+            },
+            {
+              "name": "limit",
+              "value": "5"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept-Encoding",
+              "value": "gzip"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "cred-moysklad",
+          "name": "МойСклад API (Bearer)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "09d84deb-12a1-48e6-b458-a80339fb88f7",
+      "name": "Остатки и цены",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const m = $('Разбор намерения').first().json;\nlet products = [];\nlet stock_error = null;\nif (m.needs_stock) {\n  const r = $json;\n  if (r.error || !Array.isArray(r.rows)) {\n    stock_error = 'МойСклад недоступен';\n  } else {\n    // В МойСклад цены хранятся в копейках (тыйынах)\n    products = r.rows.slice(0, 5).map((p) => ({\n      name: p.name,\n      price: Math.round((p.salePrices?.[0]?.value || 0) / 100),\n      stock: Math.max(0, Math.floor(p.stock ?? p.quantity ?? 0)),\n    }));\n  }\n}\nreturn [{ json: { ...m, products, stock_error } }];\n"
+      }
+    },
+    {
+      "id": "18b4bcff-daf3-423e-bcde-4eb1e55e1fb1",
+      "name": "Запрос: ответ клиенту",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const cfg = $('Config').first().json;\nconst m = $json;\nconst stockBlock = m.needs_stock\n  ? (m.stock_error ? 'ОШИБКА: ' + m.stock_error + '. Не называй цены и наличие, скажи, что уточнишь у менеджера.' : JSON.stringify(m.products))\n  : '[]';\n\nconst system = [\n  'Ты — вежливый консультант магазина ' + cfg.shop_name + ' в мессенджере.',\n  'Правила:',\n  '1. Отвечай коротко (до 4 предложений), на языке клиента (русский или кыргызский). Валюта — сом.',\n  '2. Цены и наличие бери ТОЛЬКО из блока «ДАННЫЕ СКЛАДА». Никогда не придумывай цены и остатки.',\n  '3. Факты о доставке, оплате, гарантии, графике — ТОЛЬКО из «БАЗЫ ЗНАНИЙ». Если ответа там нет — скажи, что уточнишь у менеджера.',\n  '4. НАМЕРЕНИЕ order и телефона нет — попроси номер телефона для оформления заказа.',\n  '5. НАМЕРЕНИЕ order и телефон есть — подтверди, что заявка передана менеджеру и он свяжется.',\n  '6. НАМЕРЕНИЕ human — скажи, что менеджер скоро подключится.',\n  '',\n  '### НАМЕРЕНИЕ',\n  m.intent,\n  '### ТЕЛЕФОН КЛИЕНТА',\n  m.phone || 'нет',\n  '### ДАННЫЕ СКЛАДА',\n  stockBlock,\n  '### БАЗА ЗНАНИЙ',\n  cfg.knowledge_base,\n].join('\\n');\n\nreturn [{\n  json: {\n    ...m,\n    llm_request: {\n      model: cfg.openai_model,\n      temperature: 0.3,\n      messages: [{ role: 'system', content: system }, ...m.history, { role: 'user', content: m.text }],\n    },\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "d43518ad-20b1-4ce6-8e56-148e55ad38e0",
+      "name": "LLM: ответ клиенту",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.openai_base_url }}/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.llm_request) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "cred-openai",
+          "name": "OpenAI API (Bearer)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "10612668-13c5-4552-88bd-6446b0f4611d",
+      "name": "Решение",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const m = $('Запрос: ответ клиенту').first().json;\nconst r = $json;\nlet reply = r?.choices?.[0]?.message?.content?.trim();\nlet llm_error = m.llm_error;\nif (!reply) {\n  llm_error = llm_error || 'answer: ' + (r?.error?.message || 'empty LLM response');\n  reply = 'Извините, сейчас не получается ответить автоматически. Я передал ваш вопрос менеджеру — он скоро свяжется с вами.';\n}\n\n// Память диалога\nconst store = $getWorkflowStaticData('global');\nstore.chats = store.chats || {};\nconst chat = store.chats[m.key] || { history: [] };\nchat.history = [...(chat.history || []), { role: 'user', content: m.text }, { role: 'assistant', content: reply }].slice(-10);\nchat.last_product = m.product_query || chat.last_product || null;\nchat.phone = m.phone || chat.phone || null;\nchat.updated_at = new Date().toISOString();\n\n// Сделку создаём только по детерминированному правилу, а не по решению LLM\nconst inStock = m.products.find((p) => p.stock > 0) || null;\nconst leadKey = m.product_query + '|' + m.phone;\nconst create_lead = m.intent === 'order' && !!m.phone && !!inStock && chat.last_lead !== leadKey;\nif (create_lead) chat.last_lead = leadKey;\nstore.chats[m.key] = chat;\n\nconst notify_manager = create_lead || m.intent === 'human' || !!llm_error;\nconst channelName = { telegram: 'Telegram', whatsapp: 'WhatsApp', api: 'сайт' }[m.channel] || m.channel;\n\nreturn [{\n  json: {\n    channel: m.channel,\n    chat_id: m.chat_id,\n    user_name: m.user_name,\n    text: m.text,\n    phone: m.phone,\n    intent: m.intent,\n    product_query: m.product_query,\n    quantity: m.quantity,\n    products: m.products,\n    reply,\n    llm_error,\n    create_lead,\n    notify_manager,\n    amo_payload: create_lead ? [{\n      name: 'Заявка из ' + channelName + ': ' + inStock.name + ' × ' + m.quantity,\n      price: inStock.price * m.quantity,\n      _embedded: {\n        tags: [{ name: 'AI-бот' }, { name: channelName }],\n        contacts: [{\n          first_name: m.user_name || 'Клиент',\n          custom_fields_values: [{ field_code: 'PHONE', values: [{ value: m.phone, enum_code: 'WORK' }] }],\n        }],\n      },\n    }] : null,\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "ea77216b-215e-44d3-ac83-542cce56e6df",
+      "name": "Создать сделку?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c13",
+              "leftValue": "={{ $json.create_lead }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4018d011-a898-4090-a92e-d06f948b0d75",
+      "name": "amoCRM: создать сделку",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.amocrm_base_url }}/api/v4/leads/complex",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.amo_payload) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "cred-amocrm",
+          "name": "amoCRM API (Bearer)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "50384831-0af0-4776-987b-077f195db4c0",
+      "name": "Уведомить менеджера?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        200
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c14",
+              "leftValue": "={{ $('Решение').first().json.notify_manager }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "aa5d8b9f-beaf-4129-b16e-d4a3335b1455",
+      "name": "Текст для менеджера",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3520,
+        100
+      ],
+      "parameters": {
+        "jsCode": "const d = $('Решение').first().json;\nconst cfg = $('Config').first().json;\nlet leadId = null;\ntry {\n  if ($('amoCRM: создать сделку').isExecuted) leadId = $('amoCRM: создать сделку').first().json.id || null;\n} catch (e) {}\n\nconst title = d.create_lead ? '🟢 Новая заявка от AI-бота'\n  : d.llm_error ? '⚠️ Бот не смог ответить клиенту'\n  : '🙋 Клиент просит менеджера';\nconst lines = [\n  title,\n  'Канал: ' + d.channel,\n  'Клиент: ' + (d.user_name || '—') + (d.phone ? ' ' + d.phone : ''),\n  'Товар: ' + (d.product_query || '—') + (d.product_query ? ' × ' + d.quantity : ''),\n  'Сообщение: «' + d.text + '»',\n];\nif (leadId) lines.push('Сделка: ' + cfg.amocrm_base_url + '/leads/detail/' + leadId);\nelse if (d.create_lead) lines.push('⚠️ Сделку в amoCRM создать не удалось — оформите вручную.');\nif (d.llm_error) lines.push('Ошибка: ' + d.llm_error);\nreturn [{ json: { manager_text: lines.join('\\n') } }];\n"
+      }
+    },
+    {
+      "id": "5bb880ca-75ce-4b7e-a026-6ac6134d4cdb",
+      "name": "Telegram: менеджеру",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3740,
+        100
+      ],
+      "parameters": {
+        "chatId": "={{ $('Config').first().json.manager_chat_id }}",
+        "text": "={{ $json.manager_text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "cred-telegram",
+          "name": "Telegram Bot"
+        }
+      },
+      "webhookId": "2b1eb5d2-50a1-499d-b031-19582c5baf62",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "857a6192-8785-47d1-a84b-685c02ae4fb8",
+      "name": "Канал ответа",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        3960,
+        200
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c15",
+                    "leftValue": "={{ $('Решение').first().json.channel }}",
+                    "rightValue": "telegram",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "telegram"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c16",
+                    "leftValue": "={{ $('Решение').first().json.channel }}",
+                    "rightValue": "whatsapp",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "whatsapp"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "api"
+        }
+      }
+    },
+    {
+      "id": "2563bafd-1760-4902-baef-5215300e2dc1",
+      "name": "Telegram: ответ клиенту",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        4180,
+        60
+      ],
+      "parameters": {
+        "chatId": "={{ $('Решение').first().json.chat_id }}",
+        "text": "={{ $('Решение').first().json.reply }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "cred-telegram",
+          "name": "Telegram Bot"
+        }
+      },
+      "webhookId": "133a131b-5376-44bf-9a10-3474a4ad006b",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "f579cf6e-1bf2-4038-b313-fd30bb5f4fe8",
+      "name": "WhatsApp: ответ клиенту",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4180,
+        220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.greenapi_base_url }}/waInstance{{ $('Config').first().json.greenapi_instance }}/sendMessage/{{ $('Config').first().json.greenapi_token }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ chatId: $('Решение').first().json.chat_id, message: $('Решение').first().json.reply }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "3bf70689-1e1a-4a3c-9481-242f4df1e0c8",
+      "name": "Итог",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        200
+      ],
+      "parameters": {
+        "jsCode": "const d = $('Решение').first().json;\nconst executed = (name) => { try { return $(name).isExecuted; } catch (e) { return false; } };\nlet lead_id = null;\nif (executed('amoCRM: создать сделку')) lead_id = $('amoCRM: создать сделку').first().json.id || null;\nreturn [{\n  json: {\n    ok: true,\n    channel: d.channel,\n    intent: d.intent,\n    product_query: d.product_query,\n    reply: d.reply,\n    lead_id,\n    manager_notified: executed('Telegram: менеджеру'),\n    llm_error: d.llm_error,\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "458b2aa2-1c94-423f-9b26-3e000653d2ad",
+      "name": "Ответ webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4620,
+        200
+      ],
+      "parameters": {
+        "respondWith": "firstIncomingItem",
+        "options": {}
+      }
+    },
+    {
+      "id": "a4e2fcaa-0cab-4870-adb2-744b13e181e1",
+      "name": "Описание",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -120
+      ],
+      "parameters": {
+        "content": "## AI-ассистент отдела продаж\nTelegram / WhatsApp / сайт → классификация (LLM) → остатки в МойСклад → ответ (LLM + база знаний) → сделка в amoCRM → уведомление менеджеру.\n\nНастройки и база знаний — в узле **Config**. Ключи — в Credentials.",
+        "height": 200,
+        "width": 520
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: входящие сообщения": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Нормализация сообщения",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Нормализация сообщения": {
+      "main": [
+        [
+          {
+            "node": "Есть текст?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Есть текст?": {
+      "main": [
+        [
+          {
+            "node": "Запрос: классификация",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ответ: пропущено",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Запрос: классификация": {
+      "main": [
+        [
+          {
+            "node": "LLM: классификация",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM: классификация": {
+      "main": [
+        [
+          {
+            "node": "Разбор намерения",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Разбор намерения": {
+      "main": [
+        [
+          {
+            "node": "Нужен склад?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Нужен склад?": {
+      "main": [
+        [
+          {
+            "node": "МойСклад: поиск товара",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Остатки и цены",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "МойСклад: поиск товара": {
+      "main": [
+        [
+          {
+            "node": "Остатки и цены",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Остатки и цены": {
+      "main": [
+        [
+          {
+            "node": "Запрос: ответ клиенту",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Запрос: ответ клиенту": {
+      "main": [
+        [
+          {
+            "node": "LLM: ответ клиенту",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "LLM: ответ клиенту": {
+      "main": [
+        [
+          {
+            "node": "Решение",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Решение": {
+      "main": [
+        [
+          {
+            "node": "Создать сделку?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Создать сделку?": {
+      "main": [
+        [
+          {
+            "node": "amoCRM: создать сделку",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Уведомить менеджера?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "amoCRM: создать сделку": {
+      "main": [
+        [
+          {
+            "node": "Уведомить менеджера?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Уведомить менеджера?": {
+      "main": [
+        [
+          {
+            "node": "Текст для менеджера",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Канал ответа",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Текст для менеджера": {
+      "main": [
+        [
+          {
+            "node": "Telegram: менеджеру",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram: менеджеру": {
+      "main": [
+        [
+          {
+            "node": "Канал ответа",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Канал ответа": {
+      "main": [
+        [
+          {
+            "node": "Telegram: ответ клиенту",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "WhatsApp: ответ клиенту",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Итог",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram: ответ клиенту": {
+      "main": [
+        [
+          {
+            "node": "Итог",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WhatsApp: ответ клиенту": {
+      "main": [
+        [
+          {
+            "node": "Итог",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Итог": {
+      "main": [
+        [
+          {
+            "node": "Ответ webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}

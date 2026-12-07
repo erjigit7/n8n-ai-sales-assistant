@@ -1,0 +1,262 @@
+{
+  "id": "lowStockAlert0001",
+  "name": "МойСклад: ежедневное уведомление о заканчивающихся товарах",
+  "nodes": [
+    {
+      "id": "865ea013-143b-4135-8a44-4f910e654282",
+      "name": "Каждый день в 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "15f32bc7-be4b-4ea2-9d71-b2fcfb1a63f4",
+      "name": "Запуск вручную",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        400
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "e8fbe830-34d3-4d55-8458-cbf0785725a0",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        300
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c17",
+              "name": "moysklad_base_url",
+              "value": "http://localhost:4010/api/remap/1.2",
+              "type": "string"
+            },
+            {
+              "id": "c18",
+              "name": "manager_chat_id",
+              "value": "100500",
+              "type": "string"
+            },
+            {
+              "id": "c19",
+              "name": "low_stock_threshold",
+              "value": "3",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "8b01cbd8-f3c7-4d76-b7b9-e48e7eea6e5c",
+      "name": "МойСклад: остатки",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.moysklad_base_url }}/report/stock/all",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "1000"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept-Encoding",
+              "value": "gzip"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "cred-moysklad",
+          "name": "МойСклад API (Bearer)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "id": "99b17dda-ea3a-41ba-a216-1be996a70a27",
+      "name": "Товары заканчиваются",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const threshold = Number($('Config').first().json.low_stock_threshold);\nconst rows = $json.rows || [];\nconst low = rows\n  .filter((r) => (r.stock ?? 0) < threshold)\n  .sort((a, b) => (a.stock ?? 0) - (b.stock ?? 0));\nconst lines = low.map((r) => (r.stock > 0 ? '🟡 ' : '🔴 ') + r.name + ' — ' + Math.floor(r.stock ?? 0) + ' шт.');\nreturn [{\n  json: {\n    count: low.length,\n    text: low.length\n      ? '📦 Заканчиваются товары (остаток < ' + threshold + ' шт.):\\n' + lines.join('\\n') + '\\n\\nПора сделать заказ поставщику.'\n      : '',\n  },\n}];\n"
+      }
+    },
+    {
+      "id": "4d360422-81a1-4ef9-bc1f-7b9d227f3303",
+      "name": "Есть что сообщить?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c20",
+              "leftValue": "={{ $json.count > 0 }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "b2f31a35-882d-428d-a6af-59fc2d2644a2",
+      "name": "Telegram: менеджеру",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1100,
+        220
+      ],
+      "parameters": {
+        "chatId": "={{ $('Config').first().json.manager_chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "cred-telegram",
+          "name": "Telegram Bot"
+        }
+      },
+      "webhookId": "57ccdbea-c40c-4542-bf16-6d3e9d26bb1b"
+    }
+  ],
+  "connections": {
+    "Каждый день в 09:00": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Запуск вручную": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "МойСклад: остатки",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "МойСклад: остатки": {
+      "main": [
+        [
+          {
+            "node": "Товары заканчиваются",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Товары заканчиваются": {
+      "main": [
+        [
+          {
+            "node": "Есть что сообщить?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Есть что сообщить?": {
+      "main": [
+        [
+          {
+            "node": "Telegram: менеджеру",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}
